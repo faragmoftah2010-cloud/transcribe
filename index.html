@@ -39,6 +39,7 @@
   <div class="card">
     <label class="t" for="provider">الخدمة</label>
     <select id="provider">
+      <option value="groq">Groq (مجاني - Whisper)</option>
       <option value="xai">Grok (xAI)</option>
       <option value="openai">OpenAI (Whisper)</option>
     </select>
@@ -55,8 +56,8 @@
 
     <label class="t" for="lang" style="margin-top:14px">لغة الصوت</label>
     <select id="lang">
+      <option value="ar">العربية (فصحى / عام)</option>
       <option value="ar-EG">العربية (لهجة مصرية)</option>
-      <option value="ar">العربية (فصحى)</option>
       <option value="en">English</option>
       <option value="auto">تلقائي</option>
     </select>
@@ -74,7 +75,7 @@
       <button id="share" class="ghost">مشاركة</button>
       <button id="dl" class="ghost">حفظ كملف</button>
     </div>
-    <p><small>سيب الشاشة مفتوحة لحد ما التفريغ يخلص. اللهجة المصرية متاحة مع Grok فقط، وOpenAI بيعاملها كعربي عام.</small></p>
+    <p><small>سيب الشاشة مفتوحة لحد ما التفريغ يخلص. Groq وOpenAI يعاملان العربية كـ ar، بينما Grok (xAI) يدعم ar-EG.</small></p>
   </div>
 </main>
 
@@ -82,29 +83,40 @@
 (function(){
   var $ = function(id){ return document.getElementById(id); };
   var CHUNK = 20*1024*1024;
-  var LIMITS = { openai: 24*1024*1024, xai: 480*1024*1024 };
+  var LIMITS = { groq: 24*1024*1024, openai: 24*1024*1024, xai: 480*1024*1024 };
   var file = null, wake = null;
 
   function store(k, v){
-    try{ if(v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); }
-    catch(e){ return ''; }
+    try{ if(v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); return true; }
+    catch(e){ return false; }
   }
   function status(t){ $('status').textContent = t; }
   function bar(p){ $('bar').firstElementChild.style.width = Math.round(p*100) + '%'; }
   function prov(){ return $('provider').value; }
-  function keyName(){ return prov() === 'xai' ? 'xai_key' : 'oai_key'; }
+  function keyName(){
+    var p = prov();
+    if(p === 'groq') return 'groq_key';
+    if(p === 'xai') return 'xai_key';
+    return 'oai_key';
+  }
 
   function refreshKey(){
-    var x = prov() === 'xai';
-    $('keyLabel').textContent = (x ? 'مفتاح xAI (Grok)' : 'مفتاح OpenAI') + ' — بيتخزن على موبايلك بس';
-    $('key').placeholder = x ? 'xai-...' : 'sk-...';
+    var p = prov();
+    var labelText = p === 'groq' ? 'مفتاح Groq' : (p === 'xai' ? 'مفتاح xAI (Grok)' : 'مفتاح OpenAI');
+    $('keyLabel').textContent = labelText + ' — بيتخزن على موبايلك بس';
+    $('key').placeholder = p === 'groq' ? 'gsk_...' : (p === 'xai' ? 'xai-...' : 'sk-...');
     $('key').value = store(keyName());
   }
 
-  $('provider').value = store('provider') || 'xai';
+  $('provider').value = store('provider') || 'groq';
   refreshKey();
   $('provider').onchange = function(){ store('provider', prov()); refreshKey(); };
-  $('saveKey').onclick = function(){ store(keyName(), $('key').value.trim()); status('تم حفظ المفتاح ✔'); };
+  $('saveKey').onclick = function(){
+    var val = $('key').value.trim();
+    if(!val){ status('اكتب المفتاح الأول قبل الحفظ'); return; }
+    var ok = store(keyName(), val);
+    status(ok ? 'تم حفظ المفتاح ✔' : 'تعذّر الحفظ في المتصفح، افتح الصفحة من رابط GitHub Pages');
+  };
   $('file').onchange = function(e){
     file = e.target.files[0] || null;
     $('fname').textContent = file ? file.name + ' — ' + (file.size/1048576).toFixed(1) + ' MB' : '';
@@ -119,11 +131,18 @@
 
   async function transcribe(blob, name, lang, key, provider){
     var fd = new FormData(), url, l = lang;
-    if(provider === 'xai'){
+    if(provider === 'groq'){
+      url = 'https://api.groq.com/openai/v1/audio/transcriptions';
+      if(l === 'ar-EG') l = 'ar';
+      fd.append('model', 'whisper-large-v3-turbo');
+      fd.append('response_format', 'text');
+      if(l !== 'auto') fd.append('language', l);
+      fd.append('file', blob, name);
+    } else if(provider === 'xai'){
       url = 'https://api.x.ai/v1/stt';
       fd.append('model', 'grok-voice-transcribe-2.0');
       if(l !== 'auto'){ fd.append('language', l); fd.append('format', 'true'); }
-      fd.append('file', blob, name); // لازم يكون آخر حقل
+      fd.append('file', blob, name);
     } else {
       url = 'https://api.openai.com/v1/audio/transcriptions';
       if(l === 'ar-EG') l = 'ar';
