@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1d4ed8">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<title>مفرّغ الصوت</title>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--line:#334155;--text:#e2e8f0;--muted:#94a3b8;--blue:#2563eb;--blue2:#1d4ed8}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;line-height:1.6}
+  main{max-width:560px;margin:0 auto;padding:16px 16px 40px}
+  h1{font-size:22px;margin:8px 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+  label.t{display:block;font-size:14px;color:var(--muted);margin-bottom:6px}
+  input[type=password],input[type=text],select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0b1220;color:var(--text);font-size:16px}
+  button,.pick{display:inline-block;border:0;border-radius:12px;padding:13px 16px;font-size:16px;font-weight:600;cursor:pointer;color:#fff;background:var(--blue);text-align:center}
+  button:active,.pick:active{background:var(--blue2)}
+  button.ghost{background:#334155}
+  button:disabled{opacity:.5}
+  .pick{display:block;width:100%;background:#334155;border:2px dashed #475569}
+  #fname{font-size:14px;color:var(--muted);margin:8px 0 0;word-break:break-all}
+  .row{display:flex;gap:8px;margin-top:10px}
+  .row>*{flex:1}
+  #bar{height:8px;background:#0b1220;border-radius:99px;overflow:hidden;margin-top:12px}
+  #bar>div{height:100%;width:0;background:var(--blue);transition:width .3s}
+  #status{font-size:15px;margin-top:10px;min-height:24px}
+  textarea{width:100%;min-height:260px;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0b1220;color:var(--text);font-size:17px;line-height:1.8;resize:vertical}
+  small{color:var(--muted)}
+  input[type=file]{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎙️ مفرّغ الصوت</h1>
+
+  <div class="card">
+    <label class="t" for="key">مفتاح OpenAI (بيتخزن على موبايلك بس)</label>
+    <input type="password" id="key" placeholder="sk-..." autocomplete="off">
+    <div class="row"><button class="ghost" id="saveKey">حفظ المفتاح</button></div>
+  </div>
+
+  <div class="card">
+    <label class="pick" for="file">📁 اختر ملف صوتي</label>
+    <input type="file" id="file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.opus,.webm,.mp4">
+    <div id="fname"></div>
+
+    <label class="t" for="lang" style="margin-top:14px">لغة الصوت</label>
+    <select id="lang">
+      <option value="ar">العربية</option>
+      <option value="en">English</option>
+      <option value="auto">تلقائي</option>
+    </select>
+
+    <div class="row"><button id="go">ابدأ التفريغ</button></div>
+    <div id="bar"><div></div></div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <label class="t" for="out">النص</label>
+    <textarea id="out" dir="auto" placeholder="النص هيظهر هنا..."></textarea>
+    <div class="row">
+      <button id="copy">نسخ</button>
+      <button id="share" class="ghost">مشاركة</button>
+      <button id="dl" class="ghost">حفظ كملف</button>
+    </div>
+    <p><small>الملفات الطويلة بتتقسم تلقائيًا لأجزاء. سيب الشاشة مفتوحة لحد ما يخلص.</small></p>
+  </div>
+</main>
+
+<script>
+(function(){
+  var $ = function(id){ return document.getElementById(id); };
+  var CHUNK = 20*1024*1024, LIMIT = 24*1024*1024;
+  var file = null, wake = null;
+
+  function store(k, v){
+    try{ if(v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); }
+    catch(e){ return ''; }
+  }
+  function status(t){ $('status').textContent = t; }
+  function bar(p){ $('bar').firstElementChild.style.width = Math.round(p*100) + '%'; }
+
+  $('key').value = store('oai_key');
+  $('saveKey').onclick = function(){ store('oai_key', $('key').value.trim()); status('تم حفظ المفتاح ✔'); };
+  $('file').onchange = function(e){
+    file = e.target.files[0] || null;
+    $('fname').textContent = file ? file.name + ' — ' + (file.size/1048576).toFixed(1) + ' MB' : '';
+  };
+
+  async function transcribe(blob, name, lang, key){
+    var fd = new FormData();
+    fd.append('file', blob, name);
+    fd.append('model', 'whisper-1');
+    fd.append('response_format', 'text');
+    if(lang !== 'auto') fd.append('language', lang);
+    var r = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd
+    });
+    if(!r.ok){
+      var msg = '';
+      try{ var j = await r.json(); msg = (j.error && j.error.message) || ''; }catch(e){}
+      var err = new Error(msg || ('خطأ ' + r.status));
+      if(r.status === 401){ err = new Error('المفتاح غير صحيح'); err.fatal = true; }
+      if(r.status === 429){ err = new Error('الرصيد خلص أو الطلبات كتيرة، راجع حسابك في OpenAI'); err.fatal = true; }
+      if(r.status === 413){ err.fatal = true; }
+      throw err;
+    }
+    return (await r.text()).trim();
+  }
+
+  async function withRetry(fn){
+    var last;
+    for(var i = 0; i < 3; i++){
+      try{ return await fn(); }
+      catch(e){ last = e; if(e.fatal) break; await new Promise(function(res){ setTimeout(res, 1500*(i+1)); }); }
+    }
+    throw last;
+  }
+
+  $('go').onclick = async function(){
+    var key = $('key').value.trim() || store('oai_key');
+    if(!key){ status('اكتب مفتاح OpenAI الأول'); return; }
+    if(!file){ status('اختار ملف صوتي الأول'); return; }
+    var ext = (file.name.split('.').pop() || 'mp3').toLowerCase();
+    var lang = $('lang').value;
+
+    var parts = [];
+    if(file.size <= LIMIT){ parts = [file]; }
+    else if(ext === 'mp3'){
+      for(var o = 0; o < file.size; o += CHUNK) parts.push(file.slice(o, o + CHUNK, 'audio/mpeg'));
+    } else {
+      status('الملف كبير وصيغته مش MP3. حوّله لـ MP3 أو قصّه لأجزاء أصغر من 24MB.');
+      return;
+    }
+
+    $('go').disabled = true; $('out').value = ''; bar(0);
+    try{ if('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); }catch(e){}
+
+    var texts = [];
+    try{
+      for(var i = 0; i < parts.length; i++){
+        status('جاري تفريغ الجزء ' + (i+1) + ' من ' + parts.length + '... سيب الشاشة مفتوحة');
+        bar(i / parts.length);
+        var idx = i;
+        var t = await withRetry(function(){ return transcribe(parts[idx], 'part' + (idx+1) + '.' + ext, lang, key); });
+        texts.push(t);
+        $('out').value = texts.join('\n\n');
+      }
+      bar(1); status('تم التفريغ ✔');
+    }catch(err){
+      status('حصل خطأ: ' + err.message + (texts.length ? ' (اتفرّغ ' + texts.length + ' من ' + parts.length + ' جزء، والنص الجزئي تحت)' : ''));
+    }finally{
+      $('go').disabled = false;
+      try{ if(wake) wake.release(); }catch(e){}
+    }
+  };
+
+  $('copy').onclick = async function(){
+    var t = $('out').value; if(!t) return;
+    try{ await navigator.clipboard.writeText(t); status('تم النسخ ✔'); }
+    catch(e){ $('out').select(); document.execCommand('copy'); status('تم النسخ ✔'); }
+  };
+  $('share').onclick = async function(){
+    var t = $('out').value; if(!t) return;
+    if(navigator.share){ try{ await navigator.share({ text: t }); }catch(e){} }
+    else status('المشاركة مش متاحة هنا، استخدم النسخ');
+  };
+  $('dl').onclick = function(){
+    var t = $('out').value; if(!t) return;
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + t], { type: 'text/plain;charset=utf-8' }));
+    a.download = (file ? file.name.replace(/\.[^.]+$/, '') : 'transcript') + '.txt';
+    document.body.appendChild(a); a.click(); a.remove();
+  };
+
+  if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
+})();
+</script>
+</body>
+</html>
